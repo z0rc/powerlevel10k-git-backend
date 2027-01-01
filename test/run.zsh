@@ -212,7 +212,9 @@ function fixtures() {
   g mv d d2                  # staged: one deleted, one new
   print 1 >e; g add e        # staged, new
   mkdir dir 'sp ace'
-  : >u1 >dir/u2 >dir/u3 >$'new\nline' >'sp ace/'$'\xff'
+  : >u1 >dir/u2 >dir/u3 >$'new\nline'
+  # APFS refuses names that aren't UTF-8.
+  { : >'sp ace/'$'\xff' } 2>/dev/null || : >'sp ace/x'
   cd -q $tmp
   local -a main=(
     RESULT=ok-sync WORKDIR=$tmp/main COMMIT=$(g -C main rev-parse HEAD) LOCAL_BRANCH=main

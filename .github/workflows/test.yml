@@ -5,7 +5,7 @@ permissions:
   contents: read
 
 jobs:
-  linux:
+  zsh:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -17,8 +17,40 @@ jobs:
       - uses: actions/checkout@v7
       - run: zsh test/run.zsh
 
+  git:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # git 2.34.1, 2.43.0 and 2.47.3
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:trixie']
+    container: ${{ matrix.image }}
+    steps:
+      - run: apt-get update && apt-get install -y zsh git bsdutils
+      - uses: actions/checkout@v7
+      - run: git --version && zsh test/run.zsh
+
+  gitstatusd:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get update && sudo apt-get install -y zsh
+      - uses: actions/checkout@v7
+      - run: git clone --depth=1 https://github.com/romkatv/gitstatus ../gitstatus
+      - run: git --version && zsh test/run.zsh ../gitstatus/gitstatus.plugin.zsh
+
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - run: zsh test/run.zsh
+      - run: git --version && zsh test/run.zsh
+      - name: Apple's git
+        run: PATH=/usr/bin:$PATH && git --version && zsh test/run.zsh
+
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get update && sudo apt-get install -y zsh
+      - uses: actions/checkout@v7
+      - run: zsh test/install.zsh
+        env:
+          GH_TOKEN: ${{ github.token }}

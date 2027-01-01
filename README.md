@@ -106,14 +106,15 @@ first time.
 
 | Repository | Files | Full | Full, gitstatusd | `-p` | `-p`, gitstatusd |
 |---|---|---|---|---|---|
-| zsh-bench test repo | 10,000 | 5.5 ms | 1.1 ms | 2.0 ms | 0.1 ms |
-| AOSP `build/make` | 1,794 | 4.0 ms | 1.1 ms | 1.9 ms | 0.1 ms |
-| AOSP `frameworks/base` | 69,308 | 64 ms | 29 ms | 2.1 ms | 0.2 ms |
-| Linux, `extensions.worktreeConfig` | 97,203 | 40 ms | not a repo | 2.6 ms | not a repo |
+| zsh-bench test repo | 10,000 | 4.3 ms | 0.8 ms | 2.2 ms | 0.1 ms |
+| AOSP `build/make` | 1,794 | 4.0 ms | 1.7 ms | 1.9 ms | 0.1 ms |
+| AOSP `frameworks/base` | 69,308 | 63 ms | 29 ms | 2.0 ms | 0.1 ms |
+| Linux, `extensions.worktreeConfig` | 97,203 | 38 ms | not a repo | 3.0 ms | not a repo |
 
-The first query in a directory takes about 1 ms longer: git has to say where the repository is
-before anything else can start. Later queries start everything at once with the previous answer
-and check it against what git says.
+A query starts all its git commands at once. For that it guesses where the repository is (the
+nearest `.git` directory, or what git said the last time) and which commits the branch and its
+upstream are at (refs that aren't packed are plain files), and throws the results away if git
+says otherwise. The first `-p` query of a new shell takes 3.1 ms in the 10,000-file repo.
 
 [zsh-bench](https://github.com/romkatv/zsh-bench) with its `powerlevel10k` config and
 `POWERLEVEL9K_VCS_MAX_SYNC_LATENCY_SECONDS=0.01`, the default of Powerlevel10k:
@@ -122,8 +123,8 @@ and check it against what git says.
 |---|---|---|
 | `has_git_prompt` | 1 | 1 |
 | `first_prompt_lag_ms` | 2.5 | 2.5 |
-| `first_command_lag_ms` | 25.3 | 24.7 |
-| `command_lag_ms` | 1.0 | 2.3 |
+| `first_command_lag_ms` | 24.6 | 23.9 |
+| `command_lag_ms` | 1.2 | 2.4 |
 | `input_lag_ms` | 0.2 | 0.2 |
 
 With the 3 ms that zsh-bench's own config sets, `has_git_prompt` is 0: the branch appears right
@@ -138,8 +139,10 @@ What to expect elsewhere:
   after.
 - Ahead/behind counts are cached per pair of commits, because counting walks the history: 20 ms
   on a Linux branch 8,566 commits behind its upstream.
-- With 100,000 deleted files a query takes 0.33 s, a third of it zsh going through git's output;
-  gitstatusd takes 0.08 s.
+- With 100,000 deleted files a query takes 0.31 s, 0.19 s of it `git status` itself; gitstatusd
+  takes 0.09 s.
+- When HEAD is tagged, finding the tag to show means reading every tag: 14 ms with the 956 tags
+  of Linux. The answer is kept until HEAD or the tags change.
 - `POWERLEVEL9K_VCS_MAX_INDEX_SIZE_DIRTY` skips the scan of the work tree in repositories with
   more files than that.
 
@@ -182,10 +185,7 @@ allows them, and then the prompt shows no git status.
 
 - zsh 5.1 or newer, like Powerlevel10k. The tests pass on 5.1.1, 5.2, 5.3.1, 5.4.2, 5.5.1, 5.6.2,
   5.7.1, 5.8, 5.8.1, 5.9 and 5.9.3.
-- git 2.38 or newer. The tests pass on 2.39.5, 2.43.0, 2.47.3 and 2.98.0. Older git doesn't know
-  [`safe.bareRepository`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-safebareRepository),
-  so a directory inside a work tree that is made to look like a repository gets its
-  `core.fsmonitor` hook run when you `cd` into it; on 2.34.1 that is all the tests fail on.
+- git 2.34 or newer. The tests pass on 2.34.1, 2.39.5, 2.43.0, 2.47.3 and 2.98.0.
 - Linux or macOS; CI runs the tests on both. BSD is untested.
 
 ## Tests
@@ -193,8 +193,12 @@ allows them, and then the prompt shows no git status.
 ```zsh
 test/run.zsh                                           # fixture repos, plain and hostile config
 test/run.zsh ~/gitstatus/gitstatus.plugin.zsh          # also compare with gitstatusd
+test/install.zsh                                       # every way to install from this README
 test/bench.zsh -r ~/gitstatus/gitstatus.plugin.zsh DIR...   # query latency in each DIR
 ```
+
+CI runs the first three: the fixtures with zsh 5.1.1 to 5.9, with git 2.34.1 to the latest, on
+Linux and on macOS with both Homebrew's and Apple's git.
 
 The fixtures cover reftable with SHA-256, relative worktrees, split index, `GIT_DIR`, detached
 HEAD, merge, rebase, cherry-pick, revert, bisect, stashes, tags, remotes and push remotes, and

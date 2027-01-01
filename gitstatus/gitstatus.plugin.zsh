@@ -392,9 +392,13 @@ function _gitstatus_spawn"${1:-}"() {
   local -i fd
   # The first line of the output is the pid of git; _gitstatus_slurp needs it to kill a git that
   # hangs. Git and whatever it starts must not hold the pipe to the client.
-  exec {fd}< <(print -r -- $sysparams[pid]; command git --no-pager "$@" </dev/null {pipe_fd}>&-) ||
-    fd=0
-  (( fd )) && fds+=$fd
+  {
+    exec {fd}< <(print -r -- $sysparams[pid]; command git --no-pager "$@" </dev/null {pipe_fd}>&-)
+  } always {
+    # A fork that fails, e.g. at the limit of processes, would otherwise end the daemon.
+    TRY_BLOCK_ERROR=0
+  }
+  (( fd )) && fds+=$fd || spawn_failed=1
   REPLY=$fd
 }
 
@@ -421,6 +425,15 @@ function _gitstatus_slurp"${1:-}"() {
     esac
   done
   REPLY=${${(j::)parts}#*$'\n'}
+}
+
+# Starts the command that describes the branch $head and the refs it's likely to be compared
+# with, so that their commits don't take another command.
+function _gitstatus_spawn_branch"${1:-}"() {
+  local -a also=(${(0)ref_guess[$gitdir/$head]})
+  # Nothing is known yet. The upstream is usually the branch of the same name on a remote.
+  (( $#also )) || also=("refs/remotes/*/${head#refs/heads/}")
+  _gitstatus_spawn$fsuf $git $branch_cmd $head $also
 }
 
 # Sets REPLY to the first line of the given file. Fails if there isn't one.
@@ -478,10 +491,24 @@ function _gitstatus_git_status"${1:-}"() {
 
   _gitstatus_spawn$fsuf $at -C $dir rev-parse --absolute-git-dir --is-bare-repository --show-toplevel
   local -i fd_repo=$REPLY
-  # Don't wait for git to say where the repository is if this directory has been seen before:
-  # start everything with the last answer and fail, to be called again, if it has changed.
+  # Don't wait for git to say where the repository is: start everything with a guess and fail,
+  # to be called again without one, if git says otherwise. The guess is the last answer for this
+  # directory or, the first time, the nearest .git directory.
   local repo=$repo_of[$2]
-  if [[ -z $repo ]]; then
+  if [[ $repo == $'\0' ]]; then
+    repo=
+  elif [[ -z $repo && $2 != :* ]]; then
+    r=$dir
+    while [[ $r == /* && ! -e $r/.git ]]; do
+      r=${r%/*}
+    done
+    [[ -d $r/.git && ! -L $r/.git ]] && repo=$r:A/.git$'\n'false$'\n'${${r:A}:-/}$'\n'
+  fi
+  # Git refuses repositories of other users when it looks for one, not when it's told where
+  # one is, and a command started with a guess must not run hooks from their config.
+  if [[ -n $repo && -O ${repo%%$'\n'*} && -O ${${repo%$'\n'}##*$'\n'} ]]; then
+    guessed=1
+  else
     _gitstatus_slurp$fsuf $fd_repo || return
     repo=$REPLY fd_repo=0
   fi
@@ -491,6 +518,9 @@ function _gitstatus_git_status"${1:-}"() {
   # gitstatusd doesn't report bare repositories.
   [[ $#info == 3 && $info[2] == false && $gitdir == /* && -d $gitdir ]] || return
   [[ $workdir == /* && -d $workdir ]] || return
+  # Git before 2.38 doesn't know safe.bareRepository. What it guards against is a git dir that
+  # the directory itself is in.
+  [[ $2 == :* || $dir:A/ != $gitdir:A/* ]] || return
   local -a git=(--git-dir=$gitdir --work-tree=$workdir -C $workdir)
 
   local -i index_size
@@ -546,18 +576,41 @@ function _gitstatus_git_status"${1:-}"() {
   # because they walk the history on every call, which is slow on branches far from upstream.
   local -a branch_cmd=(for-each-ref
     --format='%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)')
-  # The upstream and the push ref are known only once this and the config are read. Ask for the
-  # ones this branch had the last time in the same call.
   if [[ $head == refs/heads/* ]]; then
-    _gitstatus_spawn$fsuf $git $branch_cmd $head ${(0)ref_guess[$gitdir/$head]}
+    _gitstatus_spawn_branch$fsuf
     fd_branch=$REPLY
   fi
 
-  # Linked work trees keep stashes in the main git dir.
+  # Linked work trees keep branches and stashes in the main git dir.
   local common=$gitdir
   if _gitstatus_read_line$fsuf $gitdir/commondir; then
     [[ $REPLY == /* ]] && common=$REPLY || common=$gitdir/$REPLY
   fi
+
+  # The commands below need commits that git hasn't reported yet. Refs that aren't packed can
+  # be read right away; if git reports other commits later, what these print isn't used.
+  (( $#ahead_behind > 1000 )) && ahead_behind=()
+  local -a likely=("$head" "${(@0)ref_guess[$gitdir/$head]}")
+  local early_oid=$oid early_range
+  local -i fd_early_commit fd_early_ab
+  for r in 1 2; do
+    [[ -n $likely[r] ]] && _gitstatus_read_line$fsuf $common/$likely[r] &&
+      [[ $REPLY == ([0-9a-f](#c40)|[0-9a-f](#c64)) ]] && likely[r]=$REPLY || likely[r]=
+  done
+  : ${early_oid:=$likely[1]}
+  if [[ -n $early_oid ]] && (( ! $+commit_summary[$early_oid] )); then
+    # Not `git log`: its output depends on log.showSignature and friends.
+    _gitstatus_spawn$fsuf $git cat-file commit $early_oid
+    fd_early_commit=$REPLY
+  fi
+  if [[ -n $early_oid && -n $likely[2] && $likely[2] != $early_oid ]]; then
+    early_range=$early_oid...$likely[2]
+    if (( ! $+ahead_behind[$early_range] )); then
+      _gitstatus_spawn$fsuf $git rev-list --count --left-right $early_range --
+      fd_early_ab=$REPLY
+    fi
+  fi
+
   # Without reftable, no log of refs/stash means no stashes.
   if [[ -d $common/reftable || -e $common/logs/refs/stash ]]; then
     _gitstatus_spawn$fsuf $git rev-list --walk-reflogs --count refs/stash --
@@ -570,7 +623,7 @@ function _gitstatus_git_status"${1:-}"() {
     '^(url\..*\.insteadof|remote\.(pushdefault|.*\.(push)?url)|branch\..*\.pushremote|bash\.show(dirtystate|untrackedfiles)|status\.showuntrackedfiles)$'
   fd_config=$REPLY
 
-  if (( fd_repo )); then
+  if (( guessed )); then
     _gitstatus_slurp$fsuf $fd_repo && [[ $REPLY == "$repo" ]] || return
   fi
 
@@ -589,7 +642,7 @@ function _gitstatus_git_status"${1:-}"() {
       head=${REPLY%$'\n'}
     fi
     if [[ $head == refs/heads/* ]]; then
-      _gitstatus_spawn$fsuf $git $branch_cmd $head ${(0)ref_guess[$gitdir/$head]}
+      _gitstatus_spawn_branch$fsuf
       fd_branch=$REPLY
     fi
   fi
@@ -638,14 +691,21 @@ function _gitstatus_git_status"${1:-}"() {
   [[ -n $oid && -n $branch ]] || push=
   [[ -n $oid ]] || upstream=
   local guess=$upstream$'\0'$push
-  if [[ -n $upstream$push && $guess != "$ref_guess[$gitdir/$head]" ]]; then
+  local -i missing
+  [[ -n $upstream ]] && (( ! $+ref_oid[$upstream] )) && missing=1
+  [[ -n $push ]]     && (( ! $+ref_oid[$push] ))     && missing=1
+  # A ref that is missing from the answer to the same question as the last time doesn't exist.
+  if (( missing )) && [[ $guess != "$ref_guess[$gitdir/$head]" ]]; then
     _gitstatus_spawn$fsuf $git $branch_cmd $upstream $push
     fd_refs=$REPLY
   fi
   if [[ -n $oid ]] && (( ! $+commit_summary[$oid] )); then
-    # Not `git log`: its output depends on log.showSignature and friends.
-    _gitstatus_spawn$fsuf $git cat-file commit $oid
-    fd_commit=$REPLY
+    if [[ $oid == "$early_oid" ]]; then
+      fd_commit=$fd_early_commit
+    else
+      _gitstatus_spawn$fsuf $git cat-file commit $oid
+      fd_commit=$REPLY
+    fi
   fi
   if (( skip_diff && ! no_diff )) && [[ -n $oid ]]; then
     # The index is too large to compare with the work tree. Comparing it with HEAD is cheap.
@@ -668,10 +728,13 @@ function _gitstatus_git_status"${1:-}"() {
 
   local -i ahead behind push_ahead push_behind
   local range=$oid...$upstream_oid push_range=$oid...$push_oid
-  (( $#ahead_behind > 1000 )) && ahead_behind=()
   if [[ -n $upstream_oid && $upstream_oid != $oid ]] && (( ! $+ahead_behind[$range] )); then
-    _gitstatus_spawn$fsuf $git rev-list --count --left-right $range --
-    fd_ab=$REPLY
+    if [[ $range == "$early_range" ]]; then
+      fd_ab=$fd_early_ab
+    else
+      _gitstatus_spawn$fsuf $git rev-list --count --left-right $range --
+      fd_ab=$REPLY
+    fi
   fi
   if [[ -n $push_oid && $push_oid != $oid && $push_range != $range ]] &&
      (( ! $+ahead_behind[$push_range] )); then
@@ -793,11 +856,22 @@ function _gitstatus_git_status"${1:-}"() {
   _gitstatus_slurp$fsuf $fd_tag
   local tag
   if [[ -n $REPLY ]]; then
-    # gitstatusd reports the last tag in alphabetical order, `git describe` doesn't.
-    _gitstatus_spawn$fsuf $git for-each-ref --points-at=HEAD --sort=-refname --count=1 \
-      --format='%(refname:lstrip=2)' refs/tags
-    _gitstatus_slurp$fsuf $REPLY
-    tag=${REPLY%$'\n'}
+    # gitstatusd reports the last tag in alphabetical order, `git describe` doesn't. Finding it
+    # takes reading every tag (14 ms with the 956 tags of Linux), so keep it until tags change.
+    local -a mtime
+    local key="$oid $REPLY"
+    for r in $common/packed-refs $common/refs/tags; do
+      zstat -A mtime -F %s.%N +mtime -- $r 2>/dev/null && key+=" $mtime"
+    done
+    # zsh before 5.6 has no %N, and whole seconds can't tell two changes apart.
+    if [[ $key == *%N* ]] || (( ! $+tag_of[$key] )); then
+      _gitstatus_spawn$fsuf $git for-each-ref --points-at=HEAD --sort=-refname --count=1 \
+        --format='%(refname:lstrip=2)' refs/tags
+      _gitstatus_slurp$fsuf $REPLY || return
+      (( $#tag_of > 1000 )) && tag_of=()
+      tag_of[$key]=${REPLY%$'\n'}
+    fi
+    tag=$tag_of[$key]
   fi
 
   # url.<base>.insteadOf: the longest matching prefix wins.
@@ -819,6 +893,8 @@ function _gitstatus_git_status"${1:-}"() {
     # `git ls-files -v` over the whole index on every query (85-98 ms with 70-100k files).
     0 0
     "$commit_encoding[$oid]" "$commit_summary[$oid]")
+  # Without one of the commands the answer would be wrong, not just incomplete.
+  (( spawn_failed )) && return 1
   (( $#repo_of > 1000 )) && repo_of=()
   (( $#ref_guess > 1000 )) && ref_guess=()
   repo_of[$2]=$repo
@@ -834,10 +910,11 @@ function _gitstatus_git_query"${1:-}"() {
   # doesn't block the queries that follow; make it an option if real repositories need longer.
   local -F deadline=$(( EPOCHREALTIME + 10 ))
   {
+    local -i guessed spawn_failed
     _gitstatus_git_status$fsuf "$@" && return
-    if (( $# == 3 )) && [[ -n $repo_of[$2] ]]; then
-      # The directory is in a different repository now, or in none, or git has failed.
-      repo_of[$2]=
+    if (( guessed )); then
+      # The guess was wrong, or git has failed. Don't guess here again until git has answered.
+      repo_of[$2]=$'\0'
       _gitstatus_git_query$fsuf "$@"
     else
       print -rnu $pipe_fd -- "$1"$'\x1f0\x1e'
@@ -877,6 +954,9 @@ function _gitstatus_backend_git"${1:-}"() {
   # What a directory resolved to and which refs a branch was compared with the last time. These
   # are guesses that let a query start everything at once; git's answers decide.
   local -A repo_of ref_guess
+  # The tag to report, keyed by the commit, what `git describe` says and when tags have changed.
+  local -A tag_of
+  zmodload -F zsh/stat b:zstat
 
   local buf
   while true; do

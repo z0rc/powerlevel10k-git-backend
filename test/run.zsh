@@ -165,6 +165,32 @@ function hostile_repos() {
     (( ++failures ))
   fi
 
+  # Tags that change while HEAD stays.
+  g init -q tags
+  g -C tags commit -q --allow-empty -m one
+  check 'no tag' T $tmp/tags -- TAG=
+  g -C tags tag b
+  check 'tag' T $tmp/tags -- TAG=b
+  g -C tags tag -a a -m annotated
+  check 'annotated tag that sorts first' T $tmp/tags -- TAG=b
+  g -C tags tag c
+  check 'tag that sorts last' T $tmp/tags -- TAG=c
+  g -C tags tag -d c
+  check 'tag deleted' T $tmp/tags -- TAG=b
+  g -C tags pack-refs --all
+  g -C tags tag d
+  check 'tag next to packed tags' T $tmp/tags -- TAG=d
+
+  # The daemon at its limit of processes. Root has no such limit.
+  if (( EUID && $+commands[prlimit] && $+commands[pgrep] )); then
+    local -a pids=(${(f)"$(pgrep -g $GITSTATUS_DAEMON_PID_T)"})
+    local pid nproc=$(prlimit --pid=$pids[1] --nproc --noheadings -o SOFT)
+    for pid in $pids; do prlimit --pid=$pid --nproc=1:; done
+    noparity=1 check 'git cannot be started' T $tmp/main -- RESULT=norepo-sync
+    for pid in $pids; do prlimit --pid=$pid --nproc=$nproc:; done
+    check 'git can be started again' T $tmp/main -- RESULT=ok-sync LOCAL_BRANCH=main
+  fi
+
   # Control characters in what ends up in the prompt.
   g init -q ctl
   print -rn -- $'\n  one\e]0;title\a\ttwo \r\n three\n \t\nfour\n\nbody' >$tmp/message

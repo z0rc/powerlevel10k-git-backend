@@ -136,6 +136,26 @@ function hostile_repos() {
     g clone -q main $tmp/$d/repo
     noparity=1 check "directory ${(qqqq)d}" T $tmp/$d/repo -- RESULT=norepo-sync
   done
+  # Names that are keys of the daemon's caches; the second query of each is answered from them.
+  d=$'we]ird[$(: >'$tmp$'/executed)]\\ "q" \'s\' `x`'
+  g clone -q main $tmp/$d
+  g -C $tmp/$d checkout -q -b $'br]an"ch'
+  repeat 2; do
+    check 'odd names in caches' T $tmp/$d -- RESULT=ok-sync WORKDIR=$tmp/$d LOCAL_BRANCH=$'br]an"ch'
+  done
+
+  # A directory that is in a different repository, or in none, by the next query.
+  g init -q moved
+  mkdir moved/sub
+  g -C moved commit -q --allow-empty -m one
+  check 'before nested init' T $tmp/moved/sub -- WORKDIR=$tmp/moved COMMIT_SUMMARY=one
+  g init -q moved/sub
+  check 'nested init' T $tmp/moved/sub -- WORKDIR=$tmp/moved/sub COMMIT_SUMMARY=
+  rm -rf moved/sub/.git moved/.git
+  check 'repository removed' T $tmp/moved/sub -- RESULT=norepo-sync
+  g init -q moved
+  check 'repository is back' T $tmp/moved/sub -- RESULT=ok-sync WORKDIR=$tmp/moved
+
   print -rnu $_GITSTATUS_REQ_FD_T -- $'0 :\x1f'$tmp$'/main\x1flimit[$(: >'$tmp$'/executed)]\x1e'
   print -rnu $_GITSTATUS_REQ_FD_T -- $'0 :\x1f'$tmp$'/main\x1e'
   check 'after malformed requests' T $tmp/main -- RESULT=ok-sync LOCAL_BRANCH=main

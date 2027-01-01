@@ -477,9 +477,16 @@ function _gitstatus_git_status"${1:-}"() {
   fi
 
   _gitstatus_spawn$fsuf $at -C $dir rev-parse --absolute-git-dir --is-bare-repository --show-toplevel
-  _gitstatus_slurp$fsuf $REPLY || return
+  local -i fd_repo=$REPLY
+  # Don't wait for git to say where the repository is if this directory has been seen before:
+  # start everything with the last answer and fail, to be called again, if it has changed.
+  local repo=$repo_of[$2]
+  if [[ -z $repo ]]; then
+    _gitstatus_slurp$fsuf $fd_repo || return
+    repo=$REPLY fd_repo=0
+  fi
   # A different number of lines means a path with a newline in it.
-  local -a info=("${(@f)REPLY%$'\n'}")
+  local -a info=("${(@f)repo%$'\n'}")
   local gitdir=$info[1] workdir=$info[3]
   # gitstatusd doesn't report bare repositories.
   [[ $#info == 3 && $info[2] == false && $gitdir == /* && -d $gitdir ]] || return
@@ -508,7 +515,8 @@ function _gitstatus_git_status"${1:-}"() {
 
   if (( ! skip_diff )); then
     # --branch is here only for its header, which tells a clean repository from a failed git.
-    local -a st=(status --porcelain=v2 -z --branch --no-ahead-behind --no-renames
+    # v1 and not v2: its records are several times shorter, which matters with many changes.
+    local -a st=(status --porcelain=v1 -z --branch --no-ahead-behind --no-renames
                  --ignore-submodules=dirty)
     if (( recurse_untracked )); then
       st+=(--untracked-files=all)
@@ -538,19 +546,33 @@ function _gitstatus_git_status"${1:-}"() {
   # because they walk the history on every call, which is slow on branches far from upstream.
   local -a branch_cmd=(for-each-ref
     --format='%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)')
+  # The upstream and the push ref are known only once this and the config are read. Ask for the
+  # ones this branch had the last time in the same call.
   if [[ $head == refs/heads/* ]]; then
-    _gitstatus_spawn$fsuf $git $branch_cmd $head
+    _gitstatus_spawn$fsuf $git $branch_cmd $head ${(0)ref_guess[$gitdir/$head]}
     fd_branch=$REPLY
   fi
 
-  _gitstatus_spawn$fsuf $git rev-list --walk-reflogs --count refs/stash --
-  fd_stash=$REPLY
+  # Linked work trees keep stashes in the main git dir.
+  local common=$gitdir
+  if _gitstatus_read_line$fsuf $gitdir/commondir; then
+    [[ $REPLY == /* ]] && common=$REPLY || common=$gitdir/$REPLY
+  fi
+  # Without reftable, no log of refs/stash means no stashes.
+  if [[ -d $common/reftable || -e $common/logs/refs/stash ]]; then
+    _gitstatus_spawn$fsuf $git rev-list --walk-reflogs --count refs/stash --
+    fd_stash=$REPLY
+  fi
   # Fast when HEAD has no tags, unlike `for-each-ref --points-at`, which reads every tag.
   _gitstatus_spawn$fsuf $git describe --exact-match --tags HEAD
   fd_tag=$REPLY
   _gitstatus_spawn$fsuf $git config -z --get-regexp \
     '^(url\..*\.insteadof|remote\.(pushdefault|.*\.(push)?url)|branch\..*\.pushremote|bash\.show(dirtystate|untrackedfiles)|status\.showuntrackedfiles)$'
   fd_config=$REPLY
+
+  if (( fd_repo )); then
+    _gitstatus_slurp$fsuf $fd_repo && [[ $REPLY == "$repo" ]] || return
+  fi
 
   local -a roots
   if (( fd_head )); then
@@ -567,17 +589,19 @@ function _gitstatus_git_status"${1:-}"() {
       head=${REPLY%$'\n'}
     fi
     if [[ $head == refs/heads/* ]]; then
-      _gitstatus_spawn$fsuf $git $branch_cmd $head
+      _gitstatus_spawn$fsuf $git $branch_cmd $head ${(0)ref_guess[$gitdir/$head]}
       fd_branch=$REPLY
     fi
   fi
 
   local branch upstream remote_name remote_branch
+  local -A ref_oid
   if (( fd_branch )); then
     branch=${head#refs/heads/}
     _gitstatus_slurp$fsuf $fd_branch
     for r in "${(@f)REPLY}"; do
       local -a f=("${(@0)r}")
+      ref_oid[$f[1]]=$f[2]
       # The pattern also matches refs/heads/$branch/*.
       [[ $f[1] == $head ]] || continue
       oid=$f[2] upstream=$f[3] remote_name=$f[4] remote_branch=${f[5]#refs/heads/}
@@ -613,9 +637,9 @@ function _gitstatus_git_status"${1:-}"() {
   local push=${push_name:+refs/remotes/$push_name/$branch}
   [[ -n $oid && -n $branch ]] || push=
   [[ -n $oid ]] || upstream=
-  local upstream_oid push_oid
-  if [[ -n $upstream$push ]]; then
-    _gitstatus_spawn$fsuf $git for-each-ref --format='%(refname)%00%(objectname)' $upstream $push
+  local guess=$upstream$'\0'$push
+  if [[ -n $upstream$push && $guess != "$ref_guess[$gitdir/$head]" ]]; then
+    _gitstatus_spawn$fsuf $git $branch_cmd $upstream $push
     fd_refs=$REPLY
   fi
   if [[ -n $oid ]] && (( ! $+commit_summary[$oid] )); then
@@ -634,10 +658,10 @@ function _gitstatus_git_status"${1:-}"() {
     _gitstatus_slurp$fsuf $fd_refs
     for r in "${(@f)REPLY}"; do
       local -a f=("${(@0)r}")
-      [[ $f[1] == $upstream ]] && upstream_oid=$f[2]
-      [[ $f[1] == $push ]]     && push_oid=$f[2]
+      ref_oid[$f[1]]=$f[2]
     done
   fi
+  local upstream_oid=${upstream:+$ref_oid[$upstream]} push_oid=${push:+$ref_oid[$push]}
   # The upstream is configured but the branch it names is gone.
   [[ -n $upstream_oid ]] || remote_name= remote_branch=
   [[ -n $push_oid ]]     || push_name=
@@ -688,22 +712,22 @@ function _gitstatus_git_status"${1:-}"() {
     fi
   fi
 
-  # 4 bytes are enough to tell records apart, and matching them is several times faster than
-  # matching whole records when there are many.
   local -a codes
   if (( fd_status )); then
     _gitstatus_slurp$fsuf $fd_status || return
     # Without the header git has failed, e.g. on a corrupt index.
-    [[ $REPLY == '# branch.oid '* ]] || return
-    codes=("${(@M)${(@0)REPLY}#????}")
+    [[ $REPLY == '## '* ]] || return
+    codes=("${(@M)${(@0)REPLY}#??}")
   fi
-  local -i staged=${#${(@M)codes:#[12] [^.]?}}
-  local -i unstaged=${#${(@M)codes:#[12] ?[^.]}}
-  local -i conflicted=${#${(@M)codes:#u ??}}
-  local -i untracked=${#${(@M)codes:#\? ??}}
-  local -i staged_new=${#${(@M)codes:#[12] A?}}
-  local -i staged_deleted=${#${(@M)codes:#[12] D?}}
-  local -i unstaged_deleted=${#${(@M)codes:#[12] ?D}}
+  local unmerged='(DD|AU|UD|UA|DU|AA|UU)'
+  local -i conflicted=${#${(@M)codes:#$~unmerged}}
+  local -i untracked=${#${(@M)codes:#\?\?}}
+  codes=("${(@)codes:#($~unmerged|\?\?|\#\#)}")
+  local -i staged=${#${(@M)codes:#[^ ]?}}
+  local -i unstaged=${#${(@M)codes:#?[^ ]}}
+  local -i staged_new=${#${(@M)codes:#A?}}
+  local -i staged_deleted=${#${(@M)codes:#D?}}
+  local -i unstaged_deleted=${#${(@M)codes:#?D}}
 
   if (( fd_staged )); then
     _gitstatus_slurp$fsuf $fd_staged
@@ -795,6 +819,10 @@ function _gitstatus_git_status"${1:-}"() {
     # `git ls-files -v` over the whole index on every query (85-98 ms with 70-100k files).
     0 0
     "$commit_encoding[$oid]" "$commit_summary[$oid]")
+  (( $#repo_of > 1000 )) && repo_of=()
+  (( $#ref_guess > 1000 )) && ref_guess=()
+  repo_of[$2]=$repo
+  [[ -n $branch ]] && ref_guess[$gitdir/$head]=$guess
   # Like gitstatusd, don't let control characters from the repository reach the terminal.
   print -rnu $pipe_fd -- "${(pj:\x1f:)${(@)resp//[$'\0'-$'\x1f\x7f']/?}}"$'\x1e'
 }
@@ -806,7 +834,14 @@ function _gitstatus_git_query"${1:-}"() {
   # doesn't block the queries that follow; make it an option if real repositories need longer.
   local -F deadline=$(( EPOCHREALTIME + 10 ))
   {
-    _gitstatus_git_status$fsuf "$@" || print -rnu $pipe_fd -- "$1"$'\x1f0\x1e'
+    _gitstatus_git_status$fsuf "$@" && return
+    if (( $# == 3 )) && [[ -n $repo_of[$2] ]]; then
+      # The directory is in a different repository now, or in none, or git has failed.
+      repo_of[$2]=
+      _gitstatus_git_query$fsuf "$@"
+    else
+      print -rnu $pipe_fd -- "$1"$'\x1f0\x1e'
+    fi
   } always {
     local -i fd
     for fd in $fds; do
@@ -839,6 +874,9 @@ function _gitstatus_backend_git"${1:-}"() {
 
   # Keyed by commit and by "commit...commit". Both are emptied when they grow large.
   local -A commit_summary commit_encoding ahead_behind
+  # What a directory resolved to and which refs a branch was compared with the last time. These
+  # are guesses that let a query start everything at once; git's answers decide.
+  local -A repo_of ref_guess
 
   local buf
   while true; do

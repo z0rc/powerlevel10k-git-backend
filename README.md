@@ -60,7 +60,7 @@ repository where git hangs doesn't take the git status away from every other dir
 
 Your configuration can't break the parsing:
 
-- Only plumbing and `git status --porcelain=v2 -z` are used. Everything that config could change in
+- Only plumbing and `git status --porcelain -z` are used. Everything that config could change in
   them is set on the command line: renames, ahead/behind, submodule handling, pager.
 - The commit summary comes from `git cat-file`, because `git log` obeys `log.showSignature`,
   `format.pretty` and `i18n.logOutputEncoding`.
@@ -106,10 +106,14 @@ first time.
 
 | Repository | Files | Full | Full, gitstatusd | `-p` | `-p`, gitstatusd |
 |---|---|---|---|---|---|
-| zsh-bench test repo | 10,000 | 6.4 ms | 1.3 ms | 3.0 ms | 0.1 ms |
-| AOSP `build/make` | 1,794 | 4.9 ms | 1.6 ms | 3.0 ms | 0.1 ms |
-| AOSP `frameworks/base` | 69,308 | 66 ms | 28 ms | 3.0 ms | 0.2 ms |
-| Linux, `extensions.worktreeConfig` | 97,203 | 38 ms | not a repo | 4.4 ms | not a repo |
+| zsh-bench test repo | 10,000 | 5.5 ms | 1.1 ms | 2.0 ms | 0.1 ms |
+| AOSP `build/make` | 1,794 | 4.0 ms | 1.1 ms | 1.9 ms | 0.1 ms |
+| AOSP `frameworks/base` | 69,308 | 64 ms | 29 ms | 2.1 ms | 0.2 ms |
+| Linux, `extensions.worktreeConfig` | 97,203 | 40 ms | not a repo | 2.6 ms | not a repo |
+
+The first query in a directory takes about 1 ms longer: git has to say where the repository is
+before anything else can start. Later queries start everything at once with the previous answer
+and check it against what git says.
 
 [zsh-bench](https://github.com/romkatv/zsh-bench) with its `powerlevel10k` config and
 `POWERLEVEL9K_VCS_MAX_SYNC_LATENCY_SECONDS=0.01`, the default of Powerlevel10k:
@@ -118,8 +122,8 @@ first time.
 |---|---|---|
 | `has_git_prompt` | 1 | 1 |
 | `first_prompt_lag_ms` | 2.5 | 2.5 |
-| `first_command_lag_ms` | 25.5 | 24.7 |
-| `command_lag_ms` | 1.3 | 2.3 |
+| `first_command_lag_ms` | 25.3 | 24.7 |
+| `command_lag_ms` | 1.0 | 2.3 |
 | `input_lag_ms` | 0.2 | 0.2 |
 
 With the 3 ms that zsh-bench's own config sets, `has_git_prompt` is 0: the branch appears right
@@ -134,8 +138,8 @@ What to expect elsewhere:
   after.
 - Ahead/behind counts are cached per pair of commits, because counting walks the history: 20 ms
   on a Linux branch 8,566 commits behind its upstream.
-- With 100,000 changed files a query takes 0.5-0.9 s, most of it zsh going through git's output;
-  gitstatusd takes 0.03-0.1 s.
+- With 100,000 deleted files a query takes 0.33 s, a third of it zsh going through git's output;
+  gitstatusd takes 0.08 s.
 - `POWERLEVEL9K_VCS_MAX_INDEX_SIZE_DIRTY` skips the scan of the work tree in repositories with
   more files than that.
 

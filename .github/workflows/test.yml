@@ -1,24 +1,37 @@
 name: Tests
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   zsh:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        zsh: [5.1.1, 5.2, 5.3.1, 5.4.2, 5.5.1, 5.6.2, 5.7.1, 5.8.1, 5.9]
-    container: zshusers/zsh:${{ matrix.zsh }}
+        # RHEL 8; SLES 15; RHEL 9 and Debian 11; Ubuntu 22.04; Debian 12 and 13, Ubuntu 24.04,
+        # RHEL 10 and macOS; the latest release
+        zsh: [5.5.1, '5.6', '5.8', 5.8.1, '5.9', 5.9.3]
+    container: ghcr.io/zsh-users/zsh:${{ matrix.zsh }}
     steps:
       - run: apt-get update && apt-get install -y git bsdutils
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: zsh test/run.zsh
 
   git:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -27,30 +40,39 @@ jobs:
     container: ${{ matrix.image }}
     steps:
       - run: apt-get update && apt-get install -y zsh git bsdutils
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: git --version && zsh test/run.zsh
 
   gitstatusd:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - run: sudo apt-get update && sudo apt-get install -y zsh
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: git clone --depth=1 https://github.com/romkatv/gitstatus ../gitstatus
       - run: git --version && zsh test/run.zsh ../gitstatus/gitstatus.plugin.zsh
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: git --version && zsh test/run.zsh
       - name: Apple's git
         run: PATH=/usr/bin:$PATH && git --version && zsh test/run.zsh
 
   install:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - run: sudo apt-get update && sudo apt-get install -y zsh
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: zsh test/install.zsh
-        env:
-          GH_TOKEN: ${{ github.token }}

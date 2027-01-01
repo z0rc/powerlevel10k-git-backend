@@ -207,7 +207,7 @@ test/install.zsh                                       # every way to install fr
 test/bench.zsh -r ~/gitstatus/gitstatus.plugin.zsh DIR...   # query latency in each DIR
 ```
 
-CI runs the first three commands. It runs the fixtures with zsh 5.1.1 to 5.9 and with git 2.34.1
+CI runs the first three commands. It runs the fixtures with zsh 5.5.1 to 5.9.3 and with git 2.34.1
 to the latest version. It runs them on Linux, and on macOS with the git of Homebrew and the git of
 Apple.
 

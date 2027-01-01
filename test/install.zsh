@@ -2,12 +2,14 @@
 #
 # Usage: test/install.zsh [METHOD]...
 #
-# Installs the plugin from GitHub into a temporary home the way README.md says, for every METHOD
-# (all of them by default), and checks that a new interactive shell gets the backend.
+# Installs the plugin into a temporary home the way README.md says, for every METHOD (all of them
+# by default), and checks that a new interactive shell gets the backend. Git gives the HEAD of this
+# checkout in place of the repository on GitHub.
 
 emulate zsh -o err_return -o no_unset -o pipe_fail
 
 typeset -r repo=z0rc/powerlevel10k-git-backend
+typeset -r src=${0:A:h:h}
 typeset -a methods=(manual zinit antidote zimfw sheldon ohmyzsh)
 (( $# )) && methods=("$@")
 
@@ -36,15 +38,14 @@ function install-zimfw() {
 }
 
 function install-sheldon() {
-  local -a auth
-  [[ -z ${GH_TOKEN-} ]] || auth=(-H "Authorization: Bearer $GH_TOKEN")
   local os=unknown-linux-musl arch=$(uname -m)
   [[ $OSTYPE != darwin* ]] || os=apple-darwin
   [[ $arch != arm64 ]] || arch=aarch64
-  local url=${(M)${(f)"$(curl -fsSL $auth \
-    https://api.github.com/repos/rossmacarthur/sheldon/releases/latest)"}:#*browser_download_url*$arch-$os.tar.gz*}
+  # The redirect gives the version. The API needs a token on the shared addresses of CI.
+  local url=https://github.com/rossmacarthur/sheldon/releases
+  local ver=${"$(curl -fsSLI -o /dev/null -w '%{url_effective}' $url/latest)":t}
   mkdir -p ~/bin
-  curl -fsSL ${${url#*: \"}%\"*} | tar -xz -C ~/bin sheldon
+  curl -fsSL $url/download/$ver/sheldon-$ver-$arch-$os.tar.gz | tar -xz -C ~/bin sheldon
   path=(~/bin $path)
   sheldon init --shell zsh <<<y >/dev/null
   sheldon add powerlevel10k-git-backend --github $repo
@@ -64,6 +65,9 @@ for method in $methods; do
     export HOME=$(mktemp -d)
     {
       cd ~
+      git config --global url.$src.insteadOf https://github.com/$repo
+      git config --global --add url.$src.insteadOf https://github.com/$repo.git
+      git config --global safe.directory '*'
       install-$method || exit
       # Managers print their own messages: progress of the download in the first shell, warnings
       # about the system in every one.

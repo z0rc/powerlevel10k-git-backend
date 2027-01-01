@@ -765,13 +765,10 @@ function _gitstatus_git_status"${1:-}"() {
       [[ $headers == *$'\nencoding '* ]] &&
         commit_encoding[$oid]=${${headers##*$'\nencoding '}%%$'\n'*}
       # Like git_commit_summary() in gitstatusd's libgit2: the text up to the first empty line
-      # with whitespace around line breaks squashed.
-      local -a words
-      for r in "${(@f)${${${REPLY#*$'\n\n'}##$'\n'##}[1,4096]}%%$'\n\n'*}"; do
-        r=${${r##[[:space:]]##}%%[[:space:]]##}
-        [[ -n $r ]] && words+=("$r")
-      done
-      commit_summary[$oid]=${${(j: :)words}[1,256]}
+      # without the whitespace at its end and with one space for whitespace with a line break.
+      r=${${${${REPLY#*$'\n\n'}##$'\n'##}[1,4096]}%%$'\n\n'*}
+      r=${r//[[:space:]]#$'\n'[[:space:]]#/ }
+      commit_summary[$oid]=${${r%%[[:space:]]##}[1,256]}
     fi
   fi
 

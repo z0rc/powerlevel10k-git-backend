@@ -1,32 +1,34 @@
 # powerlevel10k-git-backend
 
-A git backend for [Powerlevel10k](https://github.com/romkatv/powerlevel10k) that asks the `git`
-command for status instead of `gitstatusd`.
+A git backend for [Powerlevel10k](https://github.com/romkatv/powerlevel10k) that gets the status of
+a repository from the `git` command and not from `gitstatusd`.
 
-`gitstatusd` reads repositories through its own fork of libgit2, so it reports "not a repo" in any
-repository that uses a feature the fork doesn't know: reftable, SHA-256, `relativeWorktrees`,
-`worktreeConfig` and whatever git adds next
-([powerlevel10k#2728](https://github.com/romkatv/powerlevel10k/issues/2728)). This backend supports
-whatever your `git` supports.
+`gitstatusd` reads repositories with its own fork of libgit2. If a repository uses a feature that
+the fork does not know, `gitstatusd` reports that the directory is not a repository
+([powerlevel10k#2728](https://github.com/romkatv/powerlevel10k/issues/2728)). Examples are
+reftable, SHA-256, `relativeWorktrees` and `worktreeConfig`. This backend can read each repository
+that your `git` can read.
 
-It continues the `GITSTATUS_BACKEND=git` work that romkatv
+The backend continues the `GITSTATUS_BACKEND=git` work that romkatv
 [started](https://github.com/romkatv/powerlevel10k/issues/2913#issuecomment-3939238041) in the
 [git-backend branch of gitstatus](https://github.com/romkatv/gitstatus/tree/git-backend). The zsh
-API and the wire protocol of gitstatus are unchanged; only the daemon is different. Powerlevel10k
-itself isn't patched: it loads the backend from the directory that `POWERLEVEL9K_GITSTATUS_DIR`
-names.
+API and the wire protocol of gitstatus do not change. Only the daemon is different. The plugin does
+not patch Powerlevel10k. Powerlevel10k loads the backend from the directory that
+`POWERLEVEL9K_GITSTATUS_DIR` gives.
 
 ## Install
 
-The plugin only sets `POWERLEVEL9K_GITSTATUS_DIR`, so it can be loaded anywhere in `~/.zshrc`,
-before or after Powerlevel10k. Restart zsh afterwards.
+The plugin sets `POWERLEVEL9K_GITSTATUS_DIR` and does nothing else. Thus you can load it before or
+after Powerlevel10k in `~/.zshrc`.
 
-Manually:
+To install the plugin manually, clone the repository. Then source the plugin file from `~/.zshrc`:
 
 ```zsh
 git clone https://github.com/z0rc/powerlevel10k-git-backend ~/.local/share/powerlevel10k-git-backend
 echo 'source ~/.local/share/powerlevel10k-git-backend/powerlevel10k-git-backend.plugin.zsh' >>~/.zshrc
 ```
+
+If you use a plugin manager, use the applicable configuration:
 
 | Plugin manager | Configuration |
 |---|---|
@@ -36,53 +38,62 @@ echo 'source ~/.local/share/powerlevel10k-git-backend/powerlevel10k-git-backend.
 | [sheldon](https://github.com/rossmacarthur/sheldon) | `sheldon add powerlevel10k-git-backend --github z0rc/powerlevel10k-git-backend` |
 | Oh My Zsh | clone into `$ZSH_CUSTOM/plugins/powerlevel10k-git-backend`, add `powerlevel10k-git-backend` to `plugins` |
 
-To go back to `gitstatusd`, remove the plugin and restart zsh.
+Start zsh again after you install the plugin. To use `gitstatusd` again, remove the plugin and
+start zsh again.
 
-## How it stays out of the way
+## How it works
 
-Nothing runs in the shell that draws the prompt. gitstatus forks one background zsh per shell at
-startup; that process runs `git`, parses the output with zsh builtins and sends the result back
-through a pipe that zle watches. Powerlevel10k keeps showing the previous status of the repository
-until the new one arrives, and waits for a new directory only as long as
-`POWERLEVEL9K_VCS_MAX_SYNC_LATENCY_SECONDS` allows. Transient prompt and instant prompt work as
-before.
+The shell that shows the prompt does not run git. At startup, gitstatus starts one background zsh
+process for each shell. That process runs `git`, reads the output with zsh builtins, and sends the
+result through a pipe that zle monitors. Powerlevel10k shows the previous status of the repository
+until the new status arrives. For a directory that it sees for the first time, Powerlevel10k waits
+no longer than `POWERLEVEL9K_VCS_MAX_SYNC_LATENCY_SECONDS`. Transient prompt and instant prompt
+operate as they do with `gitstatusd`.
+
+A query starts all its git commands at the same time. To do this, the backend makes an estimate of
+the repository location and of the commits of the branch and its upstream. If git gives a different
+answer, the backend does not use the results that came from the estimate.
 
 Queries run with
-[`GIT_OPTIONAL_LOCKS=0`](https://git-scm.com/docs/git#Documentation/git.txt-GITOPTIONALLOCKS), so
-a status computed for the prompt never holds `index.lock` while you run a git command yourself.
-With the lock allowed, 5 of 60 `git add` calls racing a background `git status` failed with
-"Unable to create index.lock"; without it, none.
+[`GIT_OPTIONAL_LOCKS=0`](https://git-scm.com/docs/git#Documentation/git.txt-GITOPTIONALLOCKS).
+Without this setting, a query can hold `index.lock` and cause your own git command to fail.
 
-A query that isn't done in 10 seconds is abandoned and its git processes are killed, so that one
-repository where git hangs doesn't take the git status away from every other directory.
+The backend stops a query that is not complete after 10 seconds and kills the git processes of that
+query. Thus a repository where git does not respond cannot block the status of other directories.
 
 ## Git configuration
 
-Your configuration can't break the parsing:
+Your git configuration cannot change the output that the backend reads:
 
-- Only plumbing and `git status --porcelain -z` are used. Everything that config could change in
-  them is set on the command line: renames, ahead/behind, submodule handling, pager.
+- The backend uses only plumbing commands and `git status --porcelain -z`. The command line sets
+  each option that configuration can change in them: renames, ahead and behind counts, submodules
+  and the pager.
 - The commit summary comes from `git cat-file`, because `git log` obeys `log.showSignature`,
   `format.pretty` and `i18n.logOutputEncoding`.
-- The push remote is read from `branch.<name>.pushRemote` and `remote.pushDefault` and compared
-  with the same branch there, as gitstatusd does, whatever `push.default` is.
-- `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars` are
-  removed from the daemon's environment, and a `git` alias or function in your shell isn't used.
-- Git never prompts for credentials and never fetches from a promisor remote.
+- The backend reads the push remote from `branch.<name>.pushRemote` and `remote.pushDefault`. It
+  compares the branch with the branch of the same name on that remote, for all values of
+  `push.default`. `gitstatusd` does the same.
+- The backend removes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the other variables of
+  `git rev-parse --local-env-vars` from the environment of the daemon. It does not use a `git`
+  alias or function from your shell.
+- Git does not ask for credentials and does not fetch from a promisor remote.
 
-Settings that change what status means are respected, as in gitstatusd:
+The backend obeys the settings that change the meaning of the status, as `gitstatusd` does:
 `status.showUntrackedFiles`, `bash.showDirtyState`, `bash.showUntrackedFiles`,
-`url.<base>.insteadOf`, `safe.directory`, and whatever makes `git status` faster.
+`url.<base>.insteadOf` and `safe.directory`. It also obeys the settings that decrease the time of
+`git status`.
 
-If `git status` itself fails, e.g. on an invalid value in your config or a required filter that
-isn't installed, the prompt shows no git status instead of a clean repository.
+If `git status` fails, the prompt shows no git status. It does not show a clean repository.
+Examples of causes are an invalid value in your configuration and a required filter that is not
+installed.
 
-`test/run.zsh` runs every check a second time with a config that changes the default output of
-every command involved.
+`test/run.zsh` does each check a second time with a configuration that changes the default output
+of each command that the backend uses.
 
-### Recommended
+### Recommended settings
 
-`git status` in AOSP `frameworks/base` (69,308 files), the way the backend runs it:
+The table shows the time of `git status` in AOSP `frameworks/base`, which has 69,308 files. The
+command has the options that the backend uses.
 
 | Config | Time |
 |---|---|
@@ -95,14 +106,14 @@ git config --global core.untrackedCache true   # everywhere
 git config core.fsmonitor true                 # in large repositories
 ```
 
-Both caches live in the index, which the prompt doesn't write, so they are as fresh as your last
-`git status`, `git add` or `git commit`.
+Git keeps the two caches in the index. The prompt does not write the index. Thus the caches are as
+new as your last `git status`, `git add` or `git commit`.
 
 ## Performance
 
-Median of 20 queries, index refreshed, `core.untrackedCache=true`, on one laptop
-(`test/bench.zsh`). `-p` is the query Powerlevel10k waits for when it sees a directory for the
-first time.
+The table shows the median of 20 queries from `test/bench.zsh` on one laptop. The index was up to
+date and `core.untrackedCache` was `true`. `-p` is the query that Powerlevel10k waits for when it
+sees a directory for the first time.
 
 | Repository | Files | Full | Full, gitstatusd | `-p` | `-p`, gitstatusd |
 |---|---|---|---|---|---|
@@ -111,13 +122,9 @@ first time.
 | AOSP `frameworks/base` | 69,308 | 63 ms | 29 ms | 2.0 ms | 0.1 ms |
 | Linux, `extensions.worktreeConfig` | 97,203 | 38 ms | not a repo | 3.0 ms | not a repo |
 
-A query starts all its git commands at once. For that it guesses where the repository is (the
-nearest `.git` directory, or what git said the last time) and which commits the branch and its
-upstream are at (refs that aren't packed are plain files), and throws the results away if git
-says otherwise. The first `-p` query of a new shell takes 3.1 ms in the 10,000-file repo.
-
-[zsh-bench](https://github.com/romkatv/zsh-bench) with its `powerlevel10k` config and
-`POWERLEVEL9K_VCS_MAX_SYNC_LATENCY_SECONDS=0.01`, the default of Powerlevel10k:
+[zsh-bench](https://github.com/romkatv/zsh-bench) gives the results below with its `powerlevel10k`
+configuration and `POWERLEVEL9K_VCS_MAX_SYNC_LATENCY_SECONDS=0.01`. This value is the default of
+Powerlevel10k.
 
 | | This backend | gitstatusd |
 |---|---|---|
@@ -127,66 +134,69 @@ says otherwise. The first `-p` query of a new shell takes 3.1 ms in the 10,000-f
 | `command_lag_ms` | 1.2 | 2.4 |
 | `input_lag_ms` | 0.2 | 0.2 |
 
-With the 3 ms that zsh-bench's own config sets, `has_git_prompt` is 0: the branch appears right
-after the first prompt instead of with it.
+The configuration of zsh-bench sets this value to 3 ms. With 3 ms, `has_git_prompt` is 0: the
+branch shows immediately after the first prompt and not with it.
 
-What to expect elsewhere:
+These conditions change the time of a query:
 
-- Right after a clone or a checkout, git has to hash every file whose timestamp is as new as the
-  index ([racy git](https://git-scm.com/docs/racy-git)). gitstatusd skips that check; git has no
-  option to. The prompt cannot fix it either because it doesn't write the index. In a fresh clone
-  of the 10,000-file repo `git status` takes 26-34 ms until you run it once yourself, and 5-7 ms
-  after.
-- Ahead/behind counts are cached per pair of commits, because counting walks the history: 20 ms
-  on a Linux branch 8,566 commits behind its upstream.
-- With 100,000 deleted files a query takes 0.31 s, 0.19 s of it `git status` itself; gitstatusd
-  takes 0.09 s.
-- When HEAD is tagged, finding the tag to show means reading every tag: 14 ms with the 956 tags
-  of Linux. The answer is kept until HEAD or the tags change.
-- `POWERLEVEL9K_VCS_MAX_INDEX_SIZE_DIRTY` skips the scan of the work tree in repositories with
-  more files than that.
+- After a clone or a checkout, git must hash each file that has a timestamp as new as the index
+  ([racy git](https://git-scm.com/docs/racy-git)). `gitstatusd` does not do this check, and git has
+  no option to skip it. The prompt cannot correct this condition, because it does not write the
+  index. Queries are slow until you run `git status` one time.
+- To count the commits ahead and behind, git goes through the history. The backend keeps the
+  result for each pair of commits.
+- With 100,000 deleted files, a query takes 0.31 s. `gitstatusd` takes 0.09 s.
+- When HEAD has a tag, git must read all tags to find the tag that the prompt shows. The backend
+  keeps the answer until HEAD or the tags change. This needs zsh 5.6 or newer.
+- In a repository with more files than `POWERLEVEL9K_VCS_MAX_INDEX_SIZE_DIRTY`, the backend does
+  not scan the work tree.
 
 ## Differences from gitstatusd
 
-- `VCS_STATUS_NUM_SKIP_WORKTREE` and `VCS_STATUS_NUM_ASSUME_UNCHANGED` are always 0. Counting them
-  takes 85-98 ms in the two large repositories above, and the Powerlevel10k configs don't show
-  them.
-- `VCS_STATUS_PUSH_REMOTE_URL` is `remote.<name>.pushurl` when it is set.
-- `status.showUntrackedFiles=all` counts files inside untracked directories.
-- A repository whose path contains a newline is reported as not a repository.
-- Inside `.git/worktrees/<name>`, and inside a bare-looking directory within a work tree,
-  gitstatusd reports the enclosing repository; this backend reports none.
-- In a sparse checkout the files outside it aren't reported as deleted, which is what git does.
+- `VCS_STATUS_NUM_SKIP_WORKTREE` and `VCS_STATUS_NUM_ASSUME_UNCHANGED` are always 0. To count
+  them, git must read the full index for each query, and the Powerlevel10k configurations do not
+  show them.
+- `VCS_STATUS_PUSH_REMOTE_URL` is `remote.<name>.pushurl` when that setting has a value.
+- With `status.showUntrackedFiles=all`, the count of untracked files includes the files in
+  untracked directories.
+- The backend reports no repository for a path that contains a newline.
+- In a directory in a work tree that looks like a bare repository, `gitstatusd` reports the
+  repository around it. This backend reports no repository.
+- In a sparse checkout, the backend does not report the files outside the checkout as deleted. Git
+  does the same.
 - `GITSTATUS_NUM_THREADS`, `GITSTATUS_DAEMON`, `GITSTATUS_CACHE_DIR` and `GITSTATUS_AUTO_INSTALL`
-  have no effect. Nothing is downloaded.
+  have no effect. The backend downloads nothing.
 
 ## Trust
 
-gitstatusd never runs anything. `git status` runs what the config of the repository tells it to,
-in every repository you `cd` into: the `core.fsmonitor` hook and the clean filters of the files it
-has to re-hash. It doesn't run pagers, hooks from `core.hooksPath`, `diff.external`,
-`core.sshCommand`, aliases, or anything in submodules.
+`gitstatusd` does not run programs. `git status` runs the programs that the configuration of the
+repository specifies, in each repository that you `cd` into. These programs are the
+`core.fsmonitor` hook and the clean filters of the files that git must hash again. `git status`
+does not run pagers, hooks from `core.hooksPath`, `diff.external`, `core.sshCommand`, aliases, or
+programs in submodules.
 
-`git clone` doesn't copy config, so this matters for a `.git` directory you didn't create
-yourself, such as one unpacked from an archive: the same exposure as typing `git status` there,
-except that it happens on `cd`. Two cases where the backend is stricter than git:
+`git clone` does not copy configuration. Thus the risk applies to a `.git` directory that you did
+not make, for example one from an archive. The risk is the same as when you type `git status`
+there, but it occurs when you `cd`.
 
-- A directory inside a work tree that looks like a bare repository with its own config is not
-  used ([`safe.bareRepository=explicit`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-safebareRepository)).
-  Bare repositories aren't reported at all, as with gitstatusd.
-- Control characters in branch names, commit messages, URLs and rebase state are replaced with
-  `?` before they reach the prompt.
+In two cases the backend is stricter than git:
 
-Git refuses repositories owned by another user unless
+- The backend does not use a directory in a work tree that looks like a bare repository with its
+  own configuration
+  ([`safe.bareRepository=explicit`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-safebareRepository)).
+  It does not report bare repositories, and `gitstatusd` does not report them either.
+- The backend replaces control characters in branch names, commit messages, URLs and rebase state
+  with `?` before they go to the prompt.
+
+Git refuses a repository that a different user owns unless
 [`safe.directory`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-safedirectory)
-allows them, and then the prompt shows no git status.
+permits it. When git refuses a repository, the prompt shows no git status.
 
 ## Requirements
 
-- zsh 5.1 or newer, like Powerlevel10k. The tests pass on 5.1.1, 5.2, 5.3.1, 5.4.2, 5.5.1, 5.6.2,
-  5.7.1, 5.8, 5.8.1, 5.9 and 5.9.3.
-- git 2.34 or newer. The tests pass on 2.34.1, 2.39.5, 2.43.0, 2.47.3 and 2.98.0.
-- Linux or macOS; CI runs the tests on both. BSD is untested.
+- zsh 5.1 or newer, the same as Powerlevel10k.
+- git 2.34 or newer.
+- Linux or macOS. CI runs the tests on the two. There are no tests on BSD.
 
 ## Tests
 
@@ -197,17 +207,26 @@ test/install.zsh                                       # every way to install fr
 test/bench.zsh -r ~/gitstatus/gitstatus.plugin.zsh DIR...   # query latency in each DIR
 ```
 
-CI runs the first three: the fixtures with zsh 5.1.1 to 5.9, with git 2.34.1 to the latest, on
-Linux and on macOS with both Homebrew's and Apple's git.
+CI runs the first three commands. It runs the fixtures with zsh 5.1.1 to 5.9 and with git 2.34.1
+to the latest version. It runs them on Linux, and on macOS with the git of Homebrew and the git of
+Apple.
 
-The fixtures cover reftable with SHA-256, relative worktrees, split index, `GIT_DIR`, detached
-HEAD, merge, rebase, cherry-pick, revert, bisect, stashes, tags, remotes and push remotes, and
-repositories built to attack the backend: separator bytes and code in directory names, a bare
-repository with an fsmonitor hook inside a work tree, control characters, a corrupt index. Every
-check is repeated against gitstatusd, and wherever it can read the repository the two must report
-the same values.
+The fixtures include these repository features and states: reftable with SHA-256, relative
+worktrees, split index, `GIT_DIR`, detached HEAD, merge, rebase, cherry-pick, revert, bisect,
+stashes, tags, remotes and push remotes.
 
-The large repositories for `test/bench.zsh`:
+The fixtures also include repositories that try to attack the backend:
+
+- separator bytes and code in directory names
+- a bare repository with an fsmonitor hook in a work tree
+- control characters
+- a corrupt index
+
+With the path to the gitstatus plugin as an argument, `test/run.zsh` also compares each result with
+the result of `gitstatusd`. Where `gitstatusd` can read the repository, the two results must be the
+same, apart from the differences above.
+
+The commands below get the large repositories for `test/bench.zsh`:
 
 ```zsh
 git clone https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
@@ -218,5 +237,5 @@ repo sync -c --no-tags frameworks/base build/make
 
 ## License
 
-GPL-3.0, like [gitstatus](https://github.com/romkatv/gitstatus), which `gitstatus/gitstatus.plugin.zsh`
-is derived from.
+GPL-3.0, the same as [gitstatus](https://github.com/romkatv/gitstatus).
+`gitstatus/gitstatus.plugin.zsh` is derived from gitstatus.

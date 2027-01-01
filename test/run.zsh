@@ -60,7 +60,7 @@ function check() {
   done
   [[ -n $ref && -z $noparity ]] || return 0
   local ours=$(typeset -m "VCS_STATUS_*~$ignore")
-  gitstatus_query_ref -d $dir -t 30 $flags $name
+  gitstatus_query_ref -d $dir -t 30 $flags REF_$name
   if [[ $VCS_STATUS_RESULT == norepo-sync && $ours != *RESULT=norepo-sync* ]]; then
     print -r -- "[$mode] $label: gitstatusd cannot read the repository"
     return
@@ -196,7 +196,7 @@ function hostile_repos() {
   g init -q ctl
   print -rn -- $'\n  one\e]0;title\a\ttwo \r\n three\n \t\nfour\n\nbody' >$tmp/message
   g -C ctl commit -q --allow-empty --cleanup=verbatim -F $tmp/message
-  check 'odd commit message' T $tmp/ctl -- COMMIT_SUMMARY='one?]0;title??two three four'
+  check 'odd commit message' T $tmp/ctl -- COMMIT_SUMMARY='  one?]0;title??two three four'
   print -r -- ${(l:5000000::x:)} >$tmp/message
   g -C ctl commit -q --allow-empty -F $tmp/message
   check 'huge commit message' T $tmp/ctl -- COMMIT_SUMMARY=${(l:256::x:)}
@@ -351,11 +351,6 @@ function fixtures() {
   is-at-least 2.45 $git_version || return 0
   conflicts $tmp/reftable-sha256 --ref-format=reftable --object-format=sha256
   check 'sha256' T $tmp/reftable-sha256 -- COMMIT=$(g -C reftable-sha256 rev-parse HEAD)
-  (( ++checks ))
-  if [[ $VCS_STATUS_COMMIT != [0-9a-f](#c64) ]]; then
-    print -r -- "FAIL [$mode] sha256: COMMIT is $VCS_STATUS_COMMIT"
-    (( ++failures ))
-  fi
 }
 
 typeset -g mode=${GITSTATUS_TEST_MODE:-plain}
@@ -413,10 +408,13 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
 if [[ -n $ref ]]; then
   source $ref _ref
-  gitstatus_start_ref -s -1 -u -1 -c -1 -d -1 T &&
-    gitstatus_start_ref -d -1 -e L &&
-    gitstatus_start_ref D &&
-    gitstatus_start_ref -s -1 -u -1 -c -1 -d -1 -m 0 M || exit
+  # Different names: the state of a daemon is in global parameters named after it.
+  gitstatus_start_ref -s -1 -u -1 -c -1 -d -1 REF_T &&
+    gitstatus_start_ref -d -1 -e REF_L &&
+    gitstatus_start_ref REF_D &&
+    gitstatus_start_ref -s -1 -u -1 -c -1 -d -1 -m 0 REF_M || exit
+  pgrep -g $GITSTATUS_DAEMON_PID_REF_T -f gitstatusd >/dev/null ||
+    { print -r -- "the reference isn't gitstatusd"; exit 1 }
 fi
 
 fixtures

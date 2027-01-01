@@ -76,7 +76,8 @@ Your git configuration cannot change the output that the backend reads:
 - The backend removes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the other variables of
   `git rev-parse --local-env-vars` from the environment of the daemon. It does not use a `git`
   alias or function from your shell.
-- Git does not ask for credentials and does not fetch from a promisor remote.
+- Git does not ask for credentials. With git 2.45 or newer, git also does not fetch from a
+  promisor remote.
 
 The backend obeys the settings that change the meaning of the status, as `gitstatusd` does:
 `status.showUntrackedFiles`, `bash.showDirtyState`, `bash.showUntrackedFiles`,
@@ -175,6 +176,10 @@ repository specifies, in each repository that you `cd` into. These programs are 
 does not run pagers, hooks from `core.hooksPath`, `diff.external`, `core.sshCommand`, aliases, or
 programs in submodules.
 
+Git older than 2.45 has one more case. In a partial clone, it can fetch missing objects from the
+promisor remote, and the fetch runs the programs that the configuration specifies for the remote,
+such as `core.sshCommand`.
+
 `git clone` does not copy configuration. Thus the risk applies to a `.git` directory that you did
 not make, for example one from an archive. The risk is the same as when you type `git status`
 there, but it occurs when you `cd`.
@@ -194,7 +199,7 @@ permits it. When git refuses a repository, the prompt shows no git status.
 
 ## Requirements
 
-- zsh 5.1 or newer, the same as Powerlevel10k.
+- zsh 5.5 or newer.
 - git 2.34 or newer.
 - Linux or macOS. CI runs the tests on the two. There are no tests on BSD.
 

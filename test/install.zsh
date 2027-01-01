@@ -65,9 +65,11 @@ for method in $methods; do
     {
       cd ~
       install-$method || exit
-      # Some managers download the plugin in the first shell and print their progress.
+      # Managers print their own messages: progress of the download in the first shell, warnings
+      # about the system in every one.
       zsh -ic exit &>/dev/null </dev/null
-      dir=$(zsh -ic 'print -r -- ${POWERLEVEL9K_GITSTATUS_DIR-}' 2>/dev/null </dev/null)
+      out=(${(f)"$(zsh -ic 'print -r -- DIR=${POWERLEVEL9K_GITSTATUS_DIR-}' 2>/dev/null </dev/null)"})
+      dir=${${(M)out:#DIR=*}#DIR=}
       # The file must be this backend and not gitstatus proper.
       [[ -r $dir/gitstatus.plugin.zsh &&
          "$(<$dir/gitstatus.plugin.zsh)" == *_gitstatus_backend_git* ]] || exit

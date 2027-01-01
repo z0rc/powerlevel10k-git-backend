@@ -16,7 +16,8 @@ fi
 
 emulate zsh -o extended_glob -o no_aliases
 
-typeset -g root=${0:A:h:h} ref=$1
+# Absolute: the fixtures change the directory.
+typeset -g root=${0:A:h:h} ref=${1:+$1:A}
 typeset -g tmp=$(mktemp -d) && tmp=$tmp:A || exit
 trap 'gitstatus_stop T; gitstatus_stop L; gitstatus_stop M; gitstatus_stop D; rm -rf -- $tmp' EXIT
 typeset -gi failures checks
@@ -423,6 +424,6 @@ fixtures
 print -r -- "[$mode] $checks checks, $failures failures"
 if [[ $mode == plain ]] && (( ! failures )); then
   rm -rf -- $tmp
-  GITSTATUS_TEST_MODE=hostile exec zsh -fi $root/test/run.zsh "$@"
+  GITSTATUS_TEST_MODE=hostile exec zsh -fi $root/test/run.zsh $ref
 fi
 exit $(( failures > 0 ))

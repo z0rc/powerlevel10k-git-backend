@@ -182,7 +182,7 @@ allows them, and then the prompt shows no git status.
   [`safe.bareRepository`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-safebareRepository),
   so a directory inside a work tree that is made to look like a repository gets its
   `core.fsmonitor` hook run when you `cd` into it; on 2.34.1 that is all the tests fail on.
-- Linux. macOS and BSD are untested.
+- Linux or macOS; CI runs the tests on both. BSD is untested.
 
 ## Tests
 
